@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=OpenConnect
+GenericName=VPN Client
+Comment=Multi-profile OpenConnect, V2Ray/Xray, WireGuard & Shadowsocks VPN client
+Exec=openconnect-client %U
+Icon=openconnect
+Terminal=false
+Categories=Network;Security;
+StartupNotify=true
+Keywords=VPN;OpenConnect;V2Ray;Xray;VLESS;VMess;Trojan;Hysteria2;WireGuard;Shadowsocks;Proxy;
+

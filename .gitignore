@@ -1,0 +1,36 @@
+# Rust build outputs
+target/
+**/target/
+dist/
+**/*.rs.bk
+
+# Compiled Windows binaries & installer (upload these to GitHub Releases instead)
+OpenConnectSetup.exe
+OpenConnectClient/OpenConnect.exe
+OpenConnectClient/bin/sing-box.exe
+OpenConnectClient/bin/xray.exe
+
+# User runtime data, profiles, credentials & logs
+profiles.json
+settings.json
+runtime-*.json
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.old
+*.bak
+*.tmp
+proxy.active.lock
+blocklists/
+backups/
+.env
+*.key
+*.pem
+*.conf
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

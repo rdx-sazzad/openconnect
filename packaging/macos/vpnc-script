@@ -1,0 +1,227 @@
+#!/bin/sh
+set -eu
+
+# macOS vpnc-script supporting bridge-only router mode (OC_BRIDGE_ONLY=1),
+# custom DNS overrides (OC_DNS_OVERRIDE), LAN bypass (OC_BYPASS_LAN=1),
+# and split CIDR bypasses (OC_BYPASS_CIDRS).
+
+log_info() {
+    echo "INFO:$1"
+}
+
+STATE_DIR="/var/run"
+[ -w "$STATE_DIR" ] || STATE_DIR="/tmp"
+
+save_routes_file() {
+    echo "${STATE_DIR}/openconnect-${TUNDEV}.routes"
+}
+
+get_primary_service() {
+    scutil <<'EOF' 2>/dev/null | awk -F': ' '/PrimaryService/{print $2; exit}'
+open
+show State:/Network/Global/IPv4
+quit
+EOF
+}
+
+apply_dns() {
+    dns_list="${OC_DNS_OVERRIDE:-${INTERNAL_IP4_DNS:-}}"
+    [ -z "$dns_list" ] && return 0
+
+    svc="$(get_primary_service || true)"
+    [ -z "$svc" ] && return 0
+
+    # Back up original service DNS config once so disconnect can restore cleanly.
+    bak_file="${STATE_DIR}/openconnect-${TUNDEV}.dns"
+    if [ ! -f "$bak_file" ]; then
+        printf '%s\n' "$svc" > "$bak_file"
+    fi
+
+    {
+        echo "open"
+        echo "d.init"
+        printf 'd.add ServerAddresses *'
+        for ns in $dns_list; do
+            printf ' %s' "$ns"
+        done
+        printf '\n'
+        if [ -n "${CISCO_DEF_DOMAIN:-}" ]; then
+            printf 'd.add SearchDomains * %s\n' "$CISCO_DEF_DOMAIN"
+        fi
+        echo "set State:/Network/Service/openconnect-${TUNDEV}/DNS"
+        echo "quit"
+    } | scutil >/dev/null 2>&1 || true
+
+    dscacheutil -flushcache >/dev/null 2>&1 || true
+    killall -HUP mDNSResponder >/dev/null 2>&1 || true
+}
+
+restore_dns() {
+    if [ -n "${TUNDEV:-}" ]; then
+        {
+            echo "open"
+            echo "remove State:/Network/Service/openconnect-${TUNDEV}/DNS"
+            echo "quit"
+        } | scutil >/dev/null 2>&1 || true
+        rm -f "${STATE_DIR}/openconnect-${TUNDEV}.dns" 2>/dev/null || true
+    fi
+    dscacheutil -flushcache >/dev/null 2>&1 || true
+    killall -HUP mDNSResponder >/dev/null 2>&1 || true
+}
+
+add_bypass_route() {
+    cidr="$1"
+    gw="${2:-}"
+    dev="${3:-}"
+    [ -z "$cidr" ] && return 0
+
+    route -n delete -net "$cidr" >/dev/null 2>&1 || true
+    if [ -n "$gw" ]; then
+        if route -n add -net "$cidr" "$gw" >/dev/null 2>&1; then
+            echo "net $cidr" >> "$(save_routes_file)"
+        fi
+    elif [ -n "$dev" ]; then
+        if route -n add -net "$cidr" -interface "$dev" >/dev/null 2>&1; then
+            echo "net $cidr" >> "$(save_routes_file)"
+        fi
+    fi
+}
+
+do_pre_init() {
+    # macOS provides kernel utun devices natively.
+    return 0
+}
+
+do_connect() {
+    if [ -z "${TUNDEV:-}" ]; then
+        return 0
+    fi
+
+    mtu="${INTERNAL_IP4_MTU:-1400}"
+    if [ -n "${INTERNAL_IP4_ADDRESS:-}" ]; then
+        ifconfig "$TUNDEV" inet "$INTERNAL_IP4_ADDRESS" "$INTERNAL_IP4_ADDRESS" netmask 255.255.255.255 mtu "$mtu" up
+    else
+        ifconfig "$TUNDEV" mtu "$mtu" up
+    fi
+
+    if [ -n "${INTERNAL_IP4_NETADDR:-}" ] && [ -n "${INTERNAL_IP4_NETMASKLEN:-}" ]; then
+        route -n add -net "${INTERNAL_IP4_NETADDR}/${INTERNAL_IP4_NETMASKLEN}" -interface "$TUNDEV" >/dev/null 2>&1 || true
+    fi
+
+    log_info "TUNDEV=${TUNDEV}"
+    if [ -n "${INTERNAL_IP4_ADDRESS:-}" ]; then
+        log_info "IP=${INTERNAL_IP4_ADDRESS}"
+    fi
+    if [ -n "${INTERNAL_IP4_MTU:-}" ]; then
+        log_info "MTU=${INTERNAL_IP4_MTU}"
+    fi
+    # Only invoke python3 if Xcode Command Line Tools are already installed (prevents macOS GUI prompt).
+    if xcode-select -p >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+        ifindex="$(python3 -c "import socket, sys; print(socket.if_nametoindex(sys.argv[1]))" "$TUNDEV" 2>/dev/null || echo "")"
+        if [ -n "$ifindex" ]; then
+            log_info "TUNIDX=${ifindex}"
+        fi
+    fi
+
+    def_info="$(route -n get default 2>/dev/null || true)"
+    phys_gw="$(printf '%s\n' "$def_info" | awk '/gateway:/{print $2; exit}')"
+    phys_dev="$(printf '%s\n' "$def_info" | awk '/interface:/{print $2; exit}')"
+
+    : > "$(save_routes_file)"
+
+    # Always pin VPN gateway directly via physical host gateway so outer encrypted traffic never loops.
+    if [ -n "${VPNGATEWAY:-}" ]; then
+        route -n delete -host "$VPNGATEWAY" >/dev/null 2>&1 || true
+        if [ -n "$phys_gw" ]; then
+            route -n add -host "$VPNGATEWAY" "$phys_gw" >/dev/null 2>&1 || true
+        elif [ -n "$phys_dev" ]; then
+            route -n add -host "$VPNGATEWAY" -interface "$phys_dev" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    if [ "${OC_BRIDGE_ONLY:-0}" = "1" ]; then
+        # sing-box handles default routes, per-app rules, DoH/DoT/DoQ, adblock, and speed caps via utun binding.
+        echo "STATUS:CONNECTED"
+        return 0
+    fi
+
+    if [ -n "${CISCO_SPLIT_INC:-}" ] && [ "${CISCO_SPLIT_INC:-0}" -gt 0 ] 2>/dev/null; then
+        i=0
+        while [ "$i" -lt "$CISCO_SPLIT_INC" ]; do
+            eval net="\${CISCO_SPLIT_INC_${i}_ADDR:-}"
+            eval masklen="\${CISCO_SPLIT_INC_${i}_MASKLEN:-24}"
+            if [ -n "$net" ]; then
+                route -n add -net "${net}/${masklen}" -interface "$TUNDEV" >/dev/null 2>&1 || true
+                echo "tun ${net}/${masklen}" >> "$(save_routes_file)"
+            fi
+            i=$((i + 1))
+        done
+    else
+        # Split default route across 0.0.0.0/1 and 128.0.0.0/1 so original default gateway remains recoverable.
+        route -n add -net 0.0.0.0/1 -interface "$TUNDEV" >/dev/null 2>&1 || true
+        route -n add -net 128.0.0.0/1 -interface "$TUNDEV" >/dev/null 2>&1 || true
+    fi
+
+    if [ "${OC_BYPASS_LAN:-1}" = "1" ]; then
+        for lan in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+            add_bypass_route "$lan" "$phys_gw" "$phys_dev"
+        done
+    fi
+
+    if [ -n "${OC_BYPASS_CIDRS:-}" ]; then
+        OLD_IFS="$IFS"
+        IFS=','
+        for cidr in $OC_BYPASS_CIDRS; do
+            trimmed="$(echo "$cidr" | tr -d '[:space:]')"
+            add_bypass_route "$trimmed" "$phys_gw" "$phys_dev"
+        done
+        IFS="$OLD_IFS"
+    fi
+
+    apply_dns
+    echo "STATUS:CONNECTED"
+}
+
+do_disconnect() {
+    if [ -n "${TUNDEV:-}" ]; then
+        route -n delete -net 0.0.0.0/1 -interface "$TUNDEV" >/dev/null 2>&1 || true
+        route -n delete -net 128.0.0.0/1 -interface "$TUNDEV" >/dev/null 2>&1 || true
+
+        rf="$(save_routes_file)"
+        if [ -f "$rf" ]; then
+            while read -r kind target; do
+                [ -z "${target:-}" ] && continue
+                case "$kind" in
+                    net|tun)
+                        route -n delete -net "$target" >/dev/null 2>&1 || true
+                        ;;
+                esac
+            done < "$rf"
+            rm -f "$rf" 2>/dev/null || true
+        fi
+
+        ifconfig "$TUNDEV" down >/dev/null 2>&1 || true
+    fi
+
+    if [ -n "${VPNGATEWAY:-}" ]; then
+        route -n delete -host "$VPNGATEWAY" >/dev/null 2>&1 || true
+    fi
+
+    restore_dns
+    echo "STATUS:DISCONNECTED"
+}
+
+case "${reason:-}" in
+    pre-init)
+        do_pre_init
+        ;;
+    connect)
+        do_connect
+        ;;
+    disconnect)
+        do_disconnect
+        ;;
+esac
+
+exit 0
+

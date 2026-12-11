@@ -1,0 +1,172 @@
+#!/bin/sh
+set -eu
+
+# Linux vpnc-script supporting bridge-only router mode (OC_BRIDGE_ONLY=1),
+# custom DNS overrides (OC_DNS_OVERRIDE), LAN bypass (OC_BYPASS_LAN=1),
+# and split CIDR bypasses (OC_BYPASS_CIDRS).
+
+log_info() {
+    echo "INFO:$1"
+}
+
+save_resolv() {
+    if [ ! -f /run/openconnect-resolv.bak ] && [ -f /etc/resolv.conf ]; then
+        cp /etc/resolv.conf /run/openconnect-resolv.bak || true
+    fi
+}
+
+restore_resolv() {
+    if [ -f /run/openconnect-resolv.bak ]; then
+        cp /run/openconnect-resolv.bak /etc/resolv.conf || true
+        rm -f /run/openconnect-resolv.bak || true
+    fi
+}
+
+apply_dns() {
+    dns_list="${OC_DNS_OVERRIDE:-${INTERNAL_IP4_DNS:-}}"
+    [ -z "$dns_list" ] && return 0
+
+    if command -v resolvectl >/dev/null 2>&1 && [ -n "${TUNDEV:-}" ]; then
+        # shellcheck disable=SC2086
+        resolvectl dns "$TUNDEV" $dns_list 2>/dev/null || true
+        if [ "${OC_BRIDGE_ONLY:-0}" != "1" ]; then
+            resolvectl domain "$TUNDEV" "~." 2>/dev/null || true
+        fi
+        return 0
+    fi
+
+    save_resolv
+    {
+        for ns in $dns_list; do
+            echo "nameserver $ns"
+        done
+    } > /etc/resolv.conf 2>/dev/null || true
+}
+
+add_bypass_route() {
+    cidr="$1"
+    gw="${2:-}"
+    dev="${3:-}"
+    [ -z "$cidr" ] && return 0
+    if [ -n "$gw" ]; then
+        ip route replace "$cidr" via "$gw" ${dev:+dev "$dev"} 2>/dev/null || true
+    elif [ -n "$dev" ]; then
+        ip route replace "$cidr" dev "$dev" 2>/dev/null || true
+    fi
+}
+
+do_pre_init() {
+    modprobe tun 2>/dev/null || true
+}
+
+do_connect() {
+    if [ -z "${TUNDEV:-}" ]; then
+        return 0
+    fi
+
+    mtu="${INTERNAL_IP4_MTU:-1400}"
+    ip link set dev "$TUNDEV" up mtu "$mtu"
+
+    if [ -n "${INTERNAL_IP4_ADDRESS:-}" ]; then
+        ip addr flush dev "$TUNDEV" 2>/dev/null || true
+        ip addr add "${INTERNAL_IP4_ADDRESS}/32" dev "$TUNDEV"
+    fi
+
+    if [ -n "${INTERNAL_IP4_NETADDR:-}" ] && [ -n "${INTERNAL_IP4_NETMASKLEN:-}" ]; then
+        ip route replace "${INTERNAL_IP4_NETADDR}/${INTERNAL_IP4_NETMASKLEN}" dev "$TUNDEV" 2>/dev/null || true
+    fi
+
+    ifindex="$(cat "/sys/class/net/${TUNDEV}/ifindex" 2>/dev/null || echo "")"
+    log_info "TUNDEV=${TUNDEV}"
+    if [ -n "$ifindex" ]; then
+        log_info "TUNIDX=${ifindex}"
+    fi
+    if [ -n "${INTERNAL_IP4_ADDRESS:-}" ]; then
+        log_info "IP=${INTERNAL_IP4_ADDRESS}"
+    fi
+    if [ -n "${INTERNAL_IP4_MTU:-}" ]; then
+        log_info "MTU=${INTERNAL_IP4_MTU}"
+    fi
+
+    # Default gateway on physical host before VPN hijacks routes
+    def_line="$(ip route show default 2>/dev/null | head -n1 || true)"
+    phys_gw="$(printf '%s\n' "$def_line" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')"
+    phys_dev="$(printf '%s\n' "$def_line" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+
+    # Always pin VPN gateway directly through physical interface so encrypted outer tunnel never loops
+    if [ -n "${VPNGATEWAY:-}" ]; then
+        add_bypass_route "${VPNGATEWAY}/32" "$phys_gw" "$phys_dev"
+    fi
+
+    if [ "${OC_BRIDGE_ONLY:-0}" = "1" ]; then
+        # sing-box handles default routes, per-app rules, DoH, adblock, and speed caps via SO_BINDTODEVICE on TUNDEV
+        echo "STATUS:CONNECTED"
+        return 0
+    fi
+
+    if [ -n "${CISCO_SPLIT_INC:-}" ] && [ "${CISCO_SPLIT_INC:-0}" -gt 0 ] 2>/dev/null; then
+        i=0
+        while [ "$i" -lt "$CISCO_SPLIT_INC" ]; do
+            eval net="\${CISCO_SPLIT_INC_${i}_ADDR:-}"
+            eval masklen="\${CISCO_SPLIT_INC_${i}_MASKLEN:-24}"
+            if [ -n "$net" ]; then
+                ip route replace "${net}/${masklen}" dev "$TUNDEV" 2>/dev/null || true
+            fi
+            i=$((i + 1))
+        done
+    else
+        # Full tunnel split across 0.0.0.0/1 and 128.0.0.0/1 so original default route stays restorable
+        ip route replace 0.0.0.0/1 dev "$TUNDEV" 2>/dev/null || true
+        ip route replace 128.0.0.0/1 dev "$TUNDEV" 2>/dev/null || true
+    fi
+
+    if [ "${OC_BYPASS_LAN:-1}" = "1" ]; then
+        for lan in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+            add_bypass_route "$lan" "$phys_gw" "$phys_dev"
+        done
+    fi
+
+    if [ -n "${OC_BYPASS_CIDRS:-}" ]; then
+        OLD_IFS="$IFS"
+        IFS=','
+        for cidr in $OC_BYPASS_CIDRS; do
+            trimmed="$(echo "$cidr" | tr -d '[:space:]')"
+            add_bypass_route "$trimmed" "$phys_gw" "$phys_dev"
+        done
+        IFS="$OLD_IFS"
+    fi
+
+    apply_dns
+    echo "STATUS:CONNECTED"
+}
+
+do_disconnect() {
+    if [ -n "${TUNDEV:-}" ]; then
+        ip route del 0.0.0.0/1 dev "$TUNDEV" 2>/dev/null || true
+        ip route del 128.0.0.0/1 dev "$TUNDEV" 2>/dev/null || true
+        if command -v resolvectl >/dev/null 2>&1; then
+            resolvectl revert "$TUNDEV" 2>/dev/null || true
+        fi
+        ip link set dev "$TUNDEV" down 2>/dev/null || true
+    fi
+    if [ -n "${VPNGATEWAY:-}" ]; then
+        ip route del "${VPNGATEWAY}/32" 2>/dev/null || true
+    fi
+    restore_resolv
+    echo "STATUS:DISCONNECTED"
+}
+
+case "${reason:-}" in
+    pre-init)
+        do_pre_init
+        ;;
+    connect)
+        do_connect
+        ;;
+    disconnect)
+        do_disconnect
+        ;;
+esac
+
+exit 0
+
