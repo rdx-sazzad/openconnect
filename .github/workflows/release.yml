@@ -75,6 +75,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $ver = "${{ steps.meta.outputs.version }}"
           Copy-Item installer-rs\target\release\openconnect-setup.exe "dist\OpenConnectSetup-$ver-windows-x86_64.exe" -Force
+          $portableStage = Join-Path $env:RUNNER_TEMP "OpenConnect-$ver-windows-x86_64-portable"
+          if (Test-Path $portableStage) { Remove-Item -Recurse -Force $portableStage }
+          Copy-Item OpenConnectClient $portableStage -Recurse -Force
+          New-Item -ItemType File -Path (Join-Path $portableStage "portable.flag") -Force | Out-Null
+          Compress-Archive -Path $portableStage -DestinationPath "dist\OpenConnect-$ver-windows-x86_64-portable.zip" -CompressionLevel Optimal -Force
+          Remove-Item -Recurse -Force $portableStage
 
       - uses: actions/upload-artifact@v4
         with:
@@ -149,6 +155,7 @@ jobs:
   build-macos:
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: arm64
@@ -233,3 +240,15 @@ jobs:
         with:
           files: artifacts/*
           generate_release_notes: true
+          body: |
+            ### Downloads
+
+            - **Windows Installer (x64):** `OpenConnectSetup-*-windows-x86_64.exe`
+            - **Windows Portable (x64):** `OpenConnect-*-windows-x86_64-portable.zip`
+            - **macOS (Apple Silicon):** `OpenConnect-*-macos-arm64.dmg`
+            - **macOS (Intel):** `OpenConnect-*-macos-x86_64.dmg`
+            - **Linux (Debian / Ubuntu):** `openconnect-client_*_amd64.deb`
+            - **Linux (AppImage):** `OpenConnect-*-linux-x86_64.AppImage`
+            - **Linux (Portable tarball):** `OpenConnect-*-linux-x86_64.tar.gz`
+
+            Checksums are included in `SHA256SUMS.txt`.

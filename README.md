@@ -27,7 +27,8 @@ Installers and packages are built by GitHub Actions and attached to [Releases](.
 
 | Platform | File |
 | --- | --- |
-| Windows (x64) | `OpenConnectSetup-<version>-windows-x86_64.exe` |
+| Windows Installer (x64) | `OpenConnectSetup-<version>-windows-x86_64.exe` |
+| Windows Portable (x64) | `OpenConnect-<version>-windows-x86_64-portable.zip` |
 | macOS (Apple Silicon) | `OpenConnect-<version>-macos-arm64.dmg` |
 | macOS (Intel) | `OpenConnect-<version>-macos-x86_64.dmg` |
 | Linux (Debian / Ubuntu) | `openconnect-client_<version>_amd64.deb` |

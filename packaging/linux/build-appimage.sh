@@ -65,6 +65,7 @@ fi
 TAR_STAGE="$(dirname "${APPDIR}")/OpenConnect-${VERSION}-linux-${ARCH}"
 mkdir -p "${TAR_STAGE}/bin"
 install -m 0755 "${BIN_SRC}" "${TAR_STAGE}/OpenConnect"
+touch "${TAR_STAGE}/portable.flag"
 install -m 0755 "${ROOT_DIR}/packaging/linux/vpnc-script" "${TAR_STAGE}/bin/vpnc-script"
 if [[ -f "${APPDIR}/usr/bin/bin/sing-box" ]]; then
     install -m 0755 "${APPDIR}/usr/bin/bin/sing-box" "${TAR_STAGE}/bin/sing-box"

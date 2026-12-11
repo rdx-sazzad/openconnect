@@ -285,12 +285,20 @@ impl Profile {
 
     pub fn get_app_policy(&self, exe: &str) -> Option<&AppPolicy> {
         let key = normalize_app_key(exe);
-        self.app_rules.get(&key).or_else(|| {
-            self.app_rules
-                .iter()
-                .find(|(k, _)| normalize_app_key(k) == key)
-                .map(|(_, v)| v)
-        })
+        self.app_rules
+            .get(&key)
+            .or_else(|| {
+                self.app_rules
+                    .iter()
+                    .find(|(k, _)| normalize_app_key(k) == key)
+                    .map(|(_, v)| v)
+            })
+            .or_else(|| {
+                self.app_rules
+                    .iter()
+                    .find(|(k, _)| normalize_app_key(k).eq_ignore_ascii_case(&key))
+                    .map(|(_, v)| v)
+            })
     }
 
     pub fn set_app_policy(&mut self, exe: &str, policy: AppPolicy) {
@@ -344,6 +352,12 @@ impl Profile {
                 global_rules
                     .iter()
                     .find(|(k, _)| normalize_app_key(k) == key)
+                    .map(|(_, v)| v)
+            })
+            .or_else(|| {
+                global_rules
+                    .iter()
+                    .find(|(k, _)| normalize_app_key(k).eq_ignore_ascii_case(&key))
                     .map(|(_, v)| v)
             })
             .cloned()

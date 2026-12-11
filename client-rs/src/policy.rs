@@ -923,10 +923,13 @@ impl HistoryFilter {
 /// Normalize executable / process names for case-insensitive rule lookup on Windows
 /// and exact trimmed basename matching across OSes.
 pub fn normalize_app_key(exe: &str) -> String {
-    let base = std::path::Path::new(exe.trim())
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| exe.trim().to_string());
+    let trimmed = exe.trim();
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim()
+        .to_string();
     #[cfg(windows)]
     {
         base.to_ascii_lowercase()
