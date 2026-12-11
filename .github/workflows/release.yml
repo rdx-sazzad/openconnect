@@ -153,19 +153,19 @@ jobs:
           path: dist/*
 
   build-macos:
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-latest
             target: aarch64-apple-darwin
             singbox_arch: darwin-arm64
+            native_test: true
           - arch: x86_64
-            runner: macos-15-intel
             target: x86_64-apple-darwin
             singbox_arch: darwin-amd64
+            native_test: false
     steps:
       - uses: actions/checkout@v4
 
@@ -180,6 +180,10 @@ jobs:
           workspaces: client-rs
 
       - name: Install macOS dependencies
+        if: matrix.arch == 'arm64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install openconnect dylibbundler
 
@@ -201,12 +205,18 @@ jobs:
           chmod +x /tmp/sing-box/sing-box
           echo "/tmp/sing-box" >> "$GITHUB_PATH"
           echo "SINGBOX_BIN=/tmp/sing-box/sing-box" >> "$GITHUB_ENV"
-          echo "OPENCONNECT_CORE_BIN=$(command -v openconnect)" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.arch }}" == "arm64" ]]; then
+            echo "OPENCONNECT_CORE_BIN=$(command -v openconnect)" >> "$GITHUB_ENV"
+          else
+            echo "SKIP_HOST_OPENCONNECT=1" >> "$GITHUB_ENV"
+          fi
 
       - name: Test, clippy & build (${{ matrix.target }})
         run: |
-          cargo test --manifest-path client-rs/Cargo.toml
-          cargo clippy --manifest-path client-rs/Cargo.toml
+          if [[ "${{ matrix.native_test }}" == "true" ]]; then
+            cargo test --manifest-path client-rs/Cargo.toml
+          fi
+          cargo clippy --manifest-path client-rs/Cargo.toml --target "${{ matrix.target }}"
           cargo build --release --manifest-path client-rs/Cargo.toml --target "${{ matrix.target }}"
 
       - name: Package .dmg

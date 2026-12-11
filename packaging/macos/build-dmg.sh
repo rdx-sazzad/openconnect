@@ -37,10 +37,12 @@ elif command -v sing-box >/dev/null 2>&1; then
     install -m 0755 "$(command -v sing-box)" "${BIN_DIR}/sing-box"
 fi
 
-if [[ -n "${OPENCONNECT_CORE_BIN:-}" && -f "${OPENCONNECT_CORE_BIN}" ]]; then
-    install -m 0755 "${OPENCONNECT_CORE_BIN}" "${BIN_DIR}/openconnect"
-elif command -v openconnect >/dev/null 2>&1; then
-    install -m 0755 "$(command -v openconnect)" "${BIN_DIR}/openconnect"
+if [[ "${SKIP_HOST_OPENCONNECT:-0}" != "1" ]]; then
+    if [[ -n "${OPENCONNECT_CORE_BIN:-}" && -f "${OPENCONNECT_CORE_BIN}" ]]; then
+        install -m 0755 "${OPENCONNECT_CORE_BIN}" "${BIN_DIR}/openconnect"
+    elif command -v openconnect >/dev/null 2>&1; then
+        install -m 0755 "$(command -v openconnect)" "${BIN_DIR}/openconnect"
+    fi
 fi
 
 # Make bundled Homebrew openconnect self-contained on Macs without Homebrew when dylibbundler is available
